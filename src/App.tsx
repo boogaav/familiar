@@ -262,7 +262,7 @@ export default function App() {
             {step === 0 && (
               <div>
                 <h1 className="text-4xl font-semibold tracking-tight leading-tight">
-                  Launch your AI pet<br />with an <span className="text-accent">onchain identity</span>.
+                  Give your agent a face!<br />AI Brain with an <span className="text-accent">Onchain Identity</span>.
                 </h1>
                 <p className="mt-4 text-muted text-sm leading-relaxed max-w-sm">
                   Every familiar is grown from a 32-byte genome. Its look, name and soul are derived
