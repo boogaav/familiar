@@ -95,6 +95,7 @@ export default function App({ auth }: { auth: AuthInfo | null }) {
   const [name, setName] = useState('')
 
   const [hatch, setHatch] = useState<HatchStatus | null>(null)
+  const [poolDown, setPoolDown] = useState(false)
   const savedRef = useRef<string | null>(null)
   const [copiedAt, setCopiedAt] = useState<number | null>(null)
   const [flash, setFlash] = useState(false)
@@ -133,7 +134,7 @@ export default function App({ auth }: { auth: AuthInfo | null }) {
       return
     }
     try {
-      await fetch(`${apiBase()}/api/hatch`, {
+      const r = await fetch(`${apiBase()}/api/hatch`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -144,8 +145,9 @@ export default function App({ auth }: { auth: AuthInfo | null }) {
             : undefined,
         }),
       })
+      setPoolDown(!r.ok)
     } catch {
-      /* pool offline — status will show once reachable */
+      setPoolDown(true)
     }
     setStep(1)
   }
@@ -157,7 +159,25 @@ export default function App({ auth }: { auth: AuthInfo | null }) {
     const poll = async () => {
       try {
         const r = await fetch(`${apiBase()}/api/hatch?genome=${seed}`)
-        if (!r.ok || !alive) return
+        if (!alive) return
+        setPoolDown(false)
+        if (!r.ok) {
+          // 404 = registration was lost (e.g. pool was unreachable at hatch) — re-register
+          if (r.status === 404) {
+            fetch(`${apiBase()}/api/hatch`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                genome: seed,
+                name: name || suggestName(seed),
+                owner: auth?.authenticated
+                  ? { id: auth.userId, address: auth.address, email: auth.email }
+                  : undefined,
+              }),
+            }).catch(() => {})
+          }
+          return
+        }
         const h = (await r.json()) as HatchStatus
         setHatch(h)
         if (h.soul && savedRef.current !== seed) {
@@ -402,6 +422,14 @@ export default function App({ auth }: { auth: AuthInfo | null }) {
                     onFocus={(e) => e.currentTarget.select()}
                     className="mb-6 w-full h-36 rounded-lg bg-panel border border-line p-2.5 font-mono text-[10px] leading-relaxed text-paper/80 outline-none focus:border-accent resize-y"
                   />
+                )}
+
+                {poolDown && (
+                  <p className="mb-4 rounded-lg border border-yellow-500/40 bg-yellow-500/10 px-3 py-2 text-xs text-yellow-500/90">
+                    ⚠ The pool is unreachable from here right now — status can't update. Check the
+                    pool address in Signals (the tunnel may have changed), then this page will
+                    recover on its own.
+                  </p>
                 )}
 
                 {/* live hatch timeline */}
