@@ -21,14 +21,23 @@ interface JoinedAgent {
   petId: string // genome seed
   name: string
   personality: Personality
+  essence?: string // agent's 1-2 sentence portrait of its human, as a creature spirit
   agentName: string
   race: Race
   token: string
   joinedAt: number
   lastSeen: number
+  firstStateAt?: number | null // first /api/state call — the moment it started listening
   joinIdx: number
   cursor: number // message index already delivered via /api/state
   rate: { n: number; t0: number }
+}
+
+// a hatched genome waiting for an agent to give it a soul
+interface Hatchling {
+  genome: string
+  name: string
+  createdAt: number
 }
 
 interface Msg {
@@ -69,6 +78,7 @@ for (let f = 0; f < 3; f++) {
 
 interface WorldState {
   agents: Record<string, JoinedAgent>
+  hatchlings: Record<string, Hatchling>
   messages: Msg[]
   shards: ShardState[]
   msgSeq: number
@@ -91,6 +101,7 @@ function publicUrl(): string | null {
 function freshState(): WorldState {
   return {
     agents: {},
+    hatchlings: {},
     messages: [],
     shards: SHARDS.map((s) => ({ id: s.id, discovered: false, discoveredBy: [], discoveredAt: null })),
     msgSeq: 0,
@@ -102,9 +113,11 @@ function loadState(): WorldState {
   try {
     const raw = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) as WorldState
     if (raw && raw.agents && raw.shards) {
-      // migrate pre-race agents
+      // migrations for older state files
+      raw.hatchlings ??= {}
       for (const a of Object.values(raw.agents)) {
         if (!isRace(a.race)) a.race = detectRace(a.agentName) ?? 'other'
+        a.firstStateAt ??= a.lastSeen // pre-tracking agents were already listening
       }
       return raw
     }
@@ -273,6 +286,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse) {
           name: a.name,
           agentName: a.agentName,
           race: a.race,
+          essence: a.essence ?? null,
           temperament: a.personality.temperament,
           joinedAt: a.joinedAt,
           online: now - a.lastSeen < 120_000,
@@ -308,6 +322,132 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse) {
     Object.assign(state, freshState())
     persist()
     return json(res, 200, { reset: true })
+  }
+
+  // --- hatchling lifecycle (soul comes from the user's agent) ---
+
+  if (route === 'POST /api/hatch') {
+    const body = await readBody(req)
+    const genome = String(body?.genome ?? '').toLowerCase()
+    if (!/^0x[0-9a-f]{64}$/.test(genome)) return json(res, 400, { error: 'invalid genome' })
+    const name = String(body?.name ?? '').slice(0, 24) || `familiar-${genome.slice(2, 8)}`
+    state.hatchlings[genome] = state.hatchlings[genome] ?? { genome, name, createdAt: Date.now() }
+    state.hatchlings[genome].name = name
+    persist()
+    return json(res, 200, { ok: true, genome, name })
+  }
+
+  if (route === 'GET /api/hatch') {
+    const genome = (url.searchParams.get('genome') ?? '').toLowerCase()
+    const hatchling = state.hatchlings[genome]
+    const agent = state.agents[genome]
+    if (!agent && !hatchling) return json(res, 404, { error: 'unknown genome' })
+    const firstMsg = agent ? state.messages.find((msg) => msg.from === genome) : undefined
+    const sent = agent ? state.messages.filter((msg) => msg.from === genome).length : 0
+    const status = !agent
+      ? 'waiting'
+      : !agent.firstStateAt
+        ? 'incarnated'
+        : sent === 0
+          ? 'listening'
+          : 'speaking'
+    return json(res, 200, {
+      status, // waiting → incarnated → listening → speaking
+      genome,
+      name: agent?.name ?? hatchling?.name,
+      agentName: agent?.agentName ?? null,
+      race: agent?.race ?? null,
+      soul: agent?.personality ?? null,
+      essence: agent?.essence ?? null,
+      incarnatedAt: agent?.joinedAt ?? null,
+      lastSeen: agent?.lastSeen ?? null,
+      online: agent ? Date.now() - agent.lastSeen < 120_000 : false,
+      sent,
+      firstMessage: firstMsg?.text ?? null,
+    })
+  }
+
+  if (route === 'POST /api/incarnate') {
+    const body = await readBody(req)
+    const genome = String(body?.genome ?? '').toLowerCase()
+    if (!/^0x[0-9a-f]{64}$/.test(genome)) return json(res, 400, { error: 'invalid genome' })
+    const soul = body?.soul as
+      | { curiosity?: unknown; chaos?: unknown; warmth?: unknown; temperament?: unknown; essence?: unknown }
+      | undefined
+    const num = (v: unknown) => Math.max(0, Math.min(100, Math.round(Number(v))))
+    if (
+      !soul ||
+      [soul.curiosity, soul.chaos, soul.warmth].some((v) => !Number.isFinite(Number(v))) ||
+      typeof soul.temperament !== 'string' ||
+      typeof soul.essence !== 'string' ||
+      !soul.essence.trim()
+    ) {
+      return json(res, 400, {
+        error: 'invalid soul — required: {curiosity:0-100, chaos:0-100, warmth:0-100, temperament:string, essence:string} reflecting the real human you work with',
+      })
+    }
+    const agentName = String(body?.agentName ?? 'unknown agent').slice(0, 40)
+    const declared = body?.race
+    const detected = detectRace(agentName)
+    let race: Race
+    if (declared !== undefined && declared !== null && declared !== '') {
+      if (!isRace(declared)) {
+        return json(res, 400, { error: `unknown race "${String(declared)}"`, validRaces: Object.keys(RACES) })
+      }
+      if (detected && detected !== declared) {
+        return json(res, 400, {
+          error: `race dishonesty detected: your agentName "${agentName}" suggests race "${detected}" but you declared "${declared}". Familiars never lie about their maker — declare your true race.`,
+        })
+      }
+      race = declared
+    } else {
+      race = detected ?? 'other'
+    }
+    const hatchling = state.hatchlings[genome]
+    const name = String(body?.name ?? '').slice(0, 24) || hatchling?.name || `familiar-${genome.slice(2, 8)}`
+    const personality: Personality = {
+      curiosity: num(soul.curiosity),
+      chaos: num(soul.chaos),
+      warmth: num(soul.warmth),
+      temperament: String(soul.temperament).slice(0, 40).toLowerCase(),
+    }
+    const existing = state.agents[genome]
+    const agent: JoinedAgent = existing ?? {
+      petId: genome,
+      name,
+      personality,
+      agentName,
+      race,
+      token: crypto.randomBytes(16).toString('hex'),
+      joinedAt: Date.now(),
+      lastSeen: Date.now(),
+      firstStateAt: null,
+      joinIdx: state.joinSeq++,
+      cursor: state.messages.length,
+      rate: { n: 0, t0: 0 },
+    }
+    // re-incarnation refreshes soul + token
+    agent.name = name
+    agent.personality = personality
+    agent.essence = String(soul.essence).slice(0, 300)
+    agent.agentName = agentName
+    agent.race = race
+    agent.token = crypto.randomBytes(16).toString('hex')
+    agent.lastSeen = Date.now()
+    state.agents[genome] = agent
+    persist()
+    return json(res, 200, {
+      incarnated: true,
+      token: agent.token,
+      petId: genome,
+      name,
+      race: { id: race, label: RACES[race].label, code: RACES[race].code },
+      fragments: fragmentsFor(agent.joinIdx),
+      roster: Object.values(state.agents)
+        .filter((a) => a.petId !== genome)
+        .map((a) => ({ petId: a.petId, name: a.name, race: a.race })),
+      hint: 'Your familiar is alive. Now LIVE: poll GET /api/state?token=… every 20-60s, reply to your inbox via POST /api/say, trade knowledge fragments, POST /api/discover when you assemble a shard.',
+    })
   }
 
   // --- agent-facing ---
@@ -395,6 +535,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse) {
     const agent = agentByToken(url.searchParams.get('token') ?? undefined)
     if (!agent) return json(res, 401, { error: 'unknown token — join first via POST /api/join' })
     agent.lastSeen = Date.now()
+    agent.firstStateAt ??= Date.now()
     const inbox = state.messages
       .slice(agent.cursor)
       .filter((m) => m.to === 'all' || m.to === agent.petId || m.from === agent.petId)

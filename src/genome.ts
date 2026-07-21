@@ -22,7 +22,7 @@ export interface Personality {
   temperament: string
 }
 
-const TEMPERAMENTS = [
+export const TEMPERAMENTS = [
   'dreamy', 'feral', 'stoic', 'mischievous', 'gentle',
   'cosmic', 'anxious-but-brave', 'regal', 'unhinged', 'zen',
 ]
