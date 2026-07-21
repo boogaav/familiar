@@ -13,6 +13,7 @@
     "start": "node --experimental-strip-types server/standalone.ts"
   },
   "dependencies": {
+    "@privy-io/react-auth": "^3.35.1",
     "@tailwindcss/vite": "^4.3.3",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",

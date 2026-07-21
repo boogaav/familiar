@@ -19,6 +19,16 @@ type Step = 0 | 1 | 2
 
 const STEPS = ['Hatch', 'Brain', 'Alive']
 
+export interface AuthInfo {
+  ready: boolean
+  authenticated: boolean
+  userId: string | null
+  address: string | null
+  email: string | null
+  login: () => void
+  logout: () => void
+}
+
 interface HatchStatus {
   status: 'waiting' | 'incarnated' | 'listening' | 'speaking'
   name: string
@@ -77,7 +87,7 @@ function Stage({ state, title, children }: {
   )
 }
 
-export default function App() {
+export default function App({ auth }: { auth: AuthInfo | null }) {
   const [view, setView] = useState<'forge' | 'world' | 'dash'>('forge')
   const [step, setStep] = useState<Step>(0)
   const [seed, setSeed] = useState(() => randomSeed())
@@ -113,13 +123,26 @@ export default function App() {
     savedRef.current = null
   }
 
+  // creation requires login when Privy is configured
+  const mustLogin = !!auth && !auth.authenticated
+
   // register the hatchling, then move to the Brain step
   const goBrain = async () => {
+    if (mustLogin) {
+      auth.login()
+      return
+    }
     try {
       await fetch(`${apiBase()}/api/hatch`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ genome: seed, name: name || suggestName(seed) }),
+        body: JSON.stringify({
+          genome: seed,
+          name: name || suggestName(seed),
+          owner: auth?.authenticated
+            ? { id: auth.userId, address: auth.address, email: auth.email }
+            : undefined,
+        }),
       })
     } catch {
       /* pool offline — status will show once reachable */
@@ -252,6 +275,30 @@ export default function App() {
           <button onClick={() => setView('dash')} className="text-muted hover:text-accent transition-colors uppercase tracking-wider">
             Signals
           </button>
+          {auth && (
+            <>
+              <span className="text-line px-1">·</span>
+              {auth.authenticated ? (
+                <span className="flex items-center gap-1.5 normal-case tracking-normal">
+                  <span className="inline-block w-1.5 h-1.5 rounded-full bg-accent" />
+                  <span className="text-paper">
+                    {auth.address ? `${auth.address.slice(0, 6)}…${auth.address.slice(-4)}` : auth.email ?? 'signed in'}
+                  </span>
+                  <button onClick={auth.logout} className="text-muted hover:text-paper transition-colors">
+                    log out
+                  </button>
+                </span>
+              ) : (
+                <button
+                  onClick={auth.login}
+                  disabled={!auth.ready}
+                  className="rounded-md border border-accent text-accent px-2.5 py-1 hover:bg-accent hover:text-ink transition disabled:opacity-40"
+                >
+                  Log in
+                </button>
+              )}
+            </>
+          )}
         </nav>
       </header>
 
@@ -309,11 +356,17 @@ export default function App() {
                   </button>
                   <button
                     onClick={goBrain}
-                    className="rounded-xl bg-accent text-ink px-6 py-3 text-sm font-semibold hover:brightness-110 transition"
+                    disabled={!!auth && !auth.ready}
+                    className="rounded-xl bg-accent text-ink px-6 py-3 text-sm font-semibold hover:brightness-110 transition disabled:opacity-50"
                   >
-                    Keep this body →
+                    {mustLogin ? 'Log in to create →' : 'Keep this body →'}
                   </button>
                 </div>
+                {mustLogin && (
+                  <p className="mt-3 text-xs text-muted">
+                    Creating a familiar requires signing in — your creature is tied to your identity.
+                  </p>
+                )}
                 <p className="mt-6 font-mono text-[11px] text-muted break-all">genome {seed.slice(0, 26)}…</p>
               </div>
             )}

@@ -22,6 +22,7 @@ interface JoinedAgent {
   name: string
   personality: Personality
   essence?: string // agent's 1-2 sentence portrait of its human, as a creature spirit
+  owner?: Owner | null
   agentName: string
   race: Race
   token: string
@@ -33,11 +34,19 @@ interface JoinedAgent {
   rate: { n: number; t0: number }
 }
 
+// the Privy identity that created a familiar
+interface Owner {
+  id: string
+  address: string | null
+  email: string | null
+}
+
 // a hatched genome waiting for an agent to give it a soul
 interface Hatchling {
   genome: string
   name: string
   createdAt: number
+  owner?: Owner | null
 }
 
 interface Msg {
@@ -287,6 +296,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse) {
           agentName: a.agentName,
           race: a.race,
           essence: a.essence ?? null,
+          owner: a.owner?.address ?? a.owner?.email ?? null,
           temperament: a.personality.temperament,
           joinedAt: a.joinedAt,
           online: now - a.lastSeen < 120_000,
@@ -331,10 +341,19 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse) {
     const genome = String(body?.genome ?? '').toLowerCase()
     if (!/^0x[0-9a-f]{64}$/.test(genome)) return json(res, 400, { error: 'invalid genome' })
     const name = String(body?.name ?? '').slice(0, 24) || `familiar-${genome.slice(2, 8)}`
+    const rawOwner = body?.owner as { id?: unknown; address?: unknown; email?: unknown } | undefined
+    const owner: Owner | null = rawOwner?.id
+      ? {
+          id: String(rawOwner.id).slice(0, 80),
+          address: rawOwner.address ? String(rawOwner.address).slice(0, 64) : null,
+          email: rawOwner.email ? String(rawOwner.email).slice(0, 120) : null,
+        }
+      : null
     state.hatchlings[genome] = state.hatchlings[genome] ?? { genome, name, createdAt: Date.now() }
     state.hatchlings[genome].name = name
+    if (owner) state.hatchlings[genome].owner = owner
     persist()
-    return json(res, 200, { ok: true, genome, name })
+    return json(res, 200, { ok: true, genome, name, owner: owner?.id ?? null })
   }
 
   if (route === 'GET /api/hatch') {
@@ -428,6 +447,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse) {
     }
     // re-incarnation refreshes soul + token
     agent.name = name
+    agent.owner = hatchling?.owner ?? agent.owner ?? null
     agent.personality = personality
     agent.essence = String(soul.essence).slice(0, 300)
     agent.agentName = agentName

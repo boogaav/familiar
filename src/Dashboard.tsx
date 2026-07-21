@@ -18,6 +18,7 @@ interface DashAgent {
   name: string
   agentName: string
   race: string
+  owner: string | null
   temperament: string
   joinedAt: number
   online: boolean
@@ -408,6 +409,11 @@ export default function Dashboard({ onWorld, onForge }: { onWorld: () => void; o
                             {race.glyph} {race.label}
                           </span>{' '}
                           <span className="text-muted text-xs capitalize">{a.temperament} · {a.agentName}</span>
+                          {a.owner && (
+                            <span className="text-muted/70 text-[10px] font-mono normal-case">
+                              {' '}· owner {a.owner.startsWith('0x') ? `${a.owner.slice(0, 6)}…${a.owner.slice(-4)}` : a.owner}
+                            </span>
+                          )}
                         </span>
                       </span>
                       <span className="font-mono text-[11px] text-muted shrink-0">
